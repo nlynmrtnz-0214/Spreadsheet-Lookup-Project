@@ -15,7 +15,7 @@ from openpyxl.utils import get_column_letter
 # PAGE CONFIGURATION
 # ==========================================
 st.set_page_config(
-    page_title="Excel Duplicate Checker",
+    page_title="Spreadsheet Lookup Assistant",
     page_icon="📊",
     layout="wide"
 )
@@ -419,12 +419,10 @@ st.markdown(f"""
     <div class="header-left">
         <div>{logo_html}</div>
         <div class="header-divider">
-            <h1 class="header-title">Excel Duplicate Checker</h1>
+            <h1 class="header-title">Spreadsheet Lookup Assistant</h1>
             <div class="header-subtitle">Find duplicate bill descriptions across worksheets in one workbook</div>
         </div>
-    </div>
-    <div class="header-badge">✓ &nbsp; Fast &bull; Simple &bull; Reliable</div>
-</div>
+
 """, unsafe_allow_html=True)
 
 
