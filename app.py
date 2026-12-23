@@ -15,7 +15,7 @@ from openpyxl.utils import get_column_letter
 # PAGE CONFIGURATION
 # ==========================================
 st.set_page_config(
-    page_title="Spreadsheet Lookup Assistant",
+    page_title="Excel Duplicate Checker",
     page_icon="📊",
     layout="wide"
 )
@@ -31,7 +31,7 @@ st.markdown("""
 header[data-testid="stHeader"] { background: transparent; }
 .block-container { max-width: 1250px; padding-top: 1.5rem; padding-bottom: 2rem; }
 .header-box {
-    background: linear-gradient(110deg, #047ab5, #aaedfa);
+    background: linear-gradient(110deg, #047ab5, #aaedfa);      
     padding: 26px 40px; border-radius: 17px; color: white;
     margin-bottom: 22px; display: flex; align-items: center;
     justify-content: space-between; gap: 20px;
@@ -46,7 +46,7 @@ header[data-testid="stHeader"] { background: transparent; }
     background: #02acd1; color: white; padding: 12px 20px;
     border-radius: 30px; font-size: 14px; font-weight: 600;
     white-space: nowrap; display: flex; align-items: center; gap: 8px;
-}
+}   
 
 div[data-testid="stVerticalBlockBorderWrapper"] {
     background: white; border-radius: 16px; border: 1px solid #eef2ef;
@@ -214,193 +214,507 @@ def suggested_column_index(options):
     return options[0]["index"] if options else None
 
 
-def find_found_in_column(ws):
-    for col_idx in range(1, safe_max_column(ws) + 1):
-        value = ws.cell(row=1, column=col_idx).value
-        if isinstance(value, str) and value.strip().casefold() == "found in":
-            return col_idx
-    return None
+def find_found_in_columns(ws):
+    """Find previously generated Found in columns at the right edge."""
+    found_columns = []
+
+    for col_idx in range(safe_max_column(ws), 0, -1):
+        header = ws.cell(row=1, column=col_idx).value
+
+        if isinstance(header, str) and header.strip().casefold() == "found in":
+            found_columns.insert(0, col_idx)
+        else:
+            break
+
+    return found_columns
 
 
-def run_duplicate_check(file_bytes, target_sheet, comparison_sheets, selected_columns, output_name):
+def run_duplicate_check(file_bytes, target_sheet, comparison_sheets,
+                        selected_columns, output_name):
+
     """
-    Update only the Found in cells in the selected worksheet.
+    Find duplicates across selected worksheets and within the target sheet.
 
-    The XLSX is edited at the worksheet-XML level so all other worksheet
-    cells, formulas, hyperlinks, styles, and workbook parts are preserved.
+    Each duplicate gets its own Found in cell with an internal
+    hyperlink pointing to the exact matching worksheet and cell.
+
+    Only the Found in columns of the target worksheet are modified.
     """
-    # Read values for matching. This workbook is never saved with openpyxl.
-    workbook = load_workbook(io.BytesIO(file_bytes), data_only=False)
+
+    # ==========================================
+    # 1. READ WORKBOOK
+    # ==========================================
+    workbook = load_workbook(
+        io.BytesIO(file_bytes),
+        data_only=False
+    )
+
     target_ws = workbook[target_sheet]
-
-    matches_by_value = defaultdict(list)
-    for sheet_name in comparison_sheets:
-        ws = workbook[sheet_name]
-        col_idx = selected_columns[sheet_name]
-        for row_idx in range(2, safe_max_row(ws) + 1):
-            normalized = clean_match_value(ws.cell(row=row_idx, column=col_idx).value)
-            if normalized and sheet_name not in matches_by_value[normalized]:
-                matches_by_value[normalized].append(sheet_name)
-
     target_col_idx = selected_columns[target_sheet]
-    found_col_idx = find_found_in_column(target_ws)
-    if found_col_idx is None:
-        found_col_idx = safe_max_column(target_ws) + 1
 
+    # ==========================================
+    # 2. FIND EXISTING FOUND IN COLUMNS
+    # ==========================================
+    found_col_indices = find_found_in_columns(target_ws)
+
+    if found_col_indices:
+        found_start_col = found_col_indices[0]
+    else:
+        found_start_col = safe_max_column(target_ws) + 1
+
+        # Create the first Found in column.
+        found_col_indices = [found_start_col]
+
+    # ==========================================
+    # 3. COLLECT VALUES FROM COMPARISON SHEETS
+    # ==========================================
+    matches_by_value = defaultdict(list)
+
+    sheets_to_search = list(comparison_sheets)
+
+    # Include the target worksheet to detect duplicates within itself.
+    sheets_to_search.append(target_sheet)
+
+    for sheet_name in sheets_to_search:
+
+        ws = workbook[sheet_name]
+        col_idx = selected_columns[sheet_name] if sheet_name != target_sheet else target_col_idx
+
+        for row_idx in range(2, safe_max_row(ws) + 1):
+
+            normalized = clean_match_value(
+                ws.cell(row=row_idx, column=col_idx).value
+            )
+
+            if normalized:
+                matches_by_value[normalized].append(
+                    (sheet_name, row_idx, col_idx)
+                )
+
+    # ==========================================
+    # 4. IDENTIFY MATCHES FOR EACH TARGET ROW
+    # ==========================================
     found_values = {}
+
     duplicate_rows = 0
     duplicate_values = set()
+    maximum_matches = 0
 
     for row_idx in range(2, safe_max_row(target_ws) + 1):
-        normalized = clean_match_value(target_ws.cell(row=row_idx, column=target_col_idx).value)
-        matching_sheet_names = matches_by_value.get(normalized, []) if normalized else []
-        found_values[row_idx] = "; ".join(matching_sheet_names) if matching_sheet_names else ""
-        if matching_sheet_names:
+
+        normalized = clean_match_value(
+            target_ws.cell(
+                row=row_idx,
+                column=target_col_idx
+            ).value
+        )
+
+        matching_locations = []
+
+        if normalized:
+
+            for sheet_name, match_row, match_col in matches_by_value.get(normalized, []):
+
+                # Exclude the current cell itself.
+                if sheet_name == target_sheet and match_row == row_idx:
+                    continue
+
+                matching_locations.append(
+                    (sheet_name, match_row, match_col)
+                )
+
+        found_values[row_idx] = matching_locations
+
+        if matching_locations:
             duplicate_rows += 1
             duplicate_values.add(normalized)
 
+        maximum_matches = max(
+            maximum_matches,
+            len(matching_locations)
+        )
+
+    # ==========================================
+    # 5. CREATE ADDITIONAL FOUND IN COLUMNS
+    # ==========================================
+    required_columns = max(1, maximum_matches)
+
+    while len(found_col_indices) < required_columns:
+
+        new_col = found_start_col + len(found_col_indices)
+
+        found_col_indices.append(new_col)
+
     workbook.close()
 
-    # Locate the exact worksheet XML part in the XLSX package.
+    # ==========================================
+    # 6. PREPARE WORKSHEET XML
+    # ==========================================
     main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    office_rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    package_rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+    office_rel_ns = (
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    )
+
+    package_rel_ns = (
+        "http://schemas.openxmlformats.org/package/2006/relationships"
+    )
+
     ET.register_namespace("", main_ns)
     ET.register_namespace("r", office_rel_ns)
 
     with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as source_zip:
-        workbook_root = ET.fromstring(source_zip.read("xl/workbook.xml"))
-        rels_root = ET.fromstring(source_zip.read("xl/_rels/workbook.xml.rels"))
 
+        workbook_root = ET.fromstring(
+            source_zip.read("xl/workbook.xml")
+        )
+
+        rels_root = ET.fromstring(
+            source_zip.read("xl/_rels/workbook.xml.rels")
+        )
+
+        # Find the target worksheet relationship.
         sheet_rel_id = None
-        for sheet in workbook_root.findall(f".//{{{main_ns}}}sheet"):
+
+        for sheet in workbook_root.findall(
+            f".//{{{main_ns}}}sheet"
+        ):
+
             if sheet.attrib.get("name") == target_sheet:
-                sheet_rel_id = sheet.attrib.get(f"{{{office_rel_ns}}}id")
+
+                sheet_rel_id = sheet.attrib.get(
+                    f"{{{office_rel_ns}}}id"
+                )
+
                 break
+
         if not sheet_rel_id:
-            raise ValueError(f"Could not locate worksheet: {target_sheet}")
+            raise ValueError(
+                f"Could not locate worksheet: {target_sheet}"
+            )
 
         sheet_target = None
-        for rel in rels_root.findall(f"{{{package_rel_ns}}}Relationship"):
+
+        for rel in rels_root.findall(
+            f"{{{package_rel_ns}}}Relationship"
+        ):
+
             if rel.attrib.get("Id") == sheet_rel_id:
                 sheet_target = rel.attrib.get("Target")
                 break
+
         if not sheet_target:
-            raise ValueError(f"Could not locate worksheet XML for: {target_sheet}")
+            raise ValueError(
+                f"Could not locate worksheet XML for: {target_sheet}"
+            )
 
         if sheet_target.startswith("/"):
             sheet_xml_path = sheet_target.lstrip("/")
         else:
-            sheet_xml_path = posixpath.normpath(posixpath.join("xl", sheet_target))
+            sheet_xml_path = posixpath.normpath(
+                posixpath.join("xl", sheet_target)
+            )
 
-        sheet_root = ET.fromstring(source_zip.read(sheet_xml_path))
-        sheet_data = sheet_root.find(f"{{{main_ns}}}sheetData")
+        sheet_root = ET.fromstring(
+            source_zip.read(sheet_xml_path)
+        )
+
+        sheet_data = sheet_root.find(
+            f"{{{main_ns}}}sheetData"
+        )
+
         if sheet_data is None:
-            raise ValueError("The target worksheet has no sheet data section.")
+            raise ValueError(
+                "The target worksheet has no sheet data section."
+            )
 
-        found_col_letter = get_column_letter(found_col_idx)
-
+        # ==========================================
+        # 7. HELPER FUNCTIONS FOR XML CELLS
+        # ==========================================
         def cell_ref_col(cell_ref):
+
             match = re.match(r"([A-Z]+)", cell_ref or "")
+
             if not match:
                 return None
+
             col_num = 0
+
             for char in match.group(1):
                 col_num = col_num * 26 + ord(char) - 64
+
             return col_num
 
         rows_by_number = {}
-        for row in sheet_data.findall(f"{{{main_ns}}}row"):
+
+        for row in sheet_data.findall(
+            f"{{{main_ns}}}row"
+        ):
+
             try:
                 rows_by_number[int(row.attrib["r"])] = row
+
             except (KeyError, ValueError):
                 continue
 
-        def set_inline_string(row_number, value):
+        def set_inline_string(row_number, col_idx, value):
+
             row = rows_by_number.get(row_number)
+
             if row is None:
-                row = ET.Element(f"{{{main_ns}}}row", {"r": str(row_number)})
+
+                row = ET.Element(
+                    f"{{{main_ns}}}row",
+                    {"r": str(row_number)}
+                )
+
                 rows_by_number[row_number] = row
+
                 existing_rows = list(sheet_data)
+
                 insert_at = next(
-                    (i for i, item in enumerate(existing_rows)
-                     if int(item.attrib.get("r", "0")) > row_number),
+                    (
+                        i for i, item in enumerate(existing_rows)
+                        if int(item.attrib.get("r", "0")) > row_number
+                    ),
                     len(existing_rows)
                 )
+
                 sheet_data.insert(insert_at, row)
 
-            cell_ref = f"{found_col_letter}{row_number}"
+            col_letter = get_column_letter(col_idx)
+            cell_ref = f"{col_letter}{row_number}"
+
             cell = None
-            for candidate in row.findall(f"{{{main_ns}}}c"):
+
+            for candidate in row.findall(
+                f"{{{main_ns}}}c"
+            ):
+
                 if candidate.attrib.get("r") == cell_ref:
                     cell = candidate
                     break
 
             if cell is None:
-                cell = ET.Element(f"{{{main_ns}}}c", {"r": cell_ref})
-                cells = list(row.findall(f"{{{main_ns}}}c"))
+
+                cell = ET.Element(
+                    f"{{{main_ns}}}c",
+                    {"r": cell_ref}
+                )
+
+                cells = list(row.findall(
+                    f"{{{main_ns}}}c"
+                ))
+
                 insert_at = next(
-                    (i for i, item in enumerate(cells)
-                     if cell_ref_col(item.attrib.get("r")) is not None
-                     and cell_ref_col(item.attrib.get("r")) > found_col_idx),
+                    (
+                        i for i, item in enumerate(cells)
+                        if cell_ref_col(item.attrib.get("r")) is not None
+                        and cell_ref_col(item.attrib.get("r")) > col_idx
+                    ),
                     len(cells)
                 )
+
                 row.insert(insert_at, cell)
 
-            # Preserve the cell's existing style and other attributes.
+            # Preserve existing cell attributes, including style.
             for child in list(cell):
                 cell.remove(child)
+
             cell.attrib["t"] = "inlineStr"
-            inline = ET.SubElement(cell, f"{{{main_ns}}}is")
-            text_node = ET.SubElement(inline, f"{{{main_ns}}}t")
-            if value and (value.startswith(" ") or value.endswith(" ")):
-                text_node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+
+            inline = ET.SubElement(
+                cell,
+                f"{{{main_ns}}}is"
+            )
+
+            text_node = ET.SubElement(
+                inline,
+                f"{{{main_ns}}}t"
+            )
+
             text_node.text = value
 
-        # Create/update the Found in header only if it was missing.
-        header_cell_ref = f"{found_col_letter}1"
-        header_exists = any(
-            cell.attrib.get("r") == header_cell_ref
-            for row in sheet_data.findall(f"{{{main_ns}}}row")
-            for cell in row.findall(f"{{{main_ns}}}c")
+        # ==========================================
+        # 8. CREATE FOUND IN HEADERS
+        # ==========================================
+        for col_idx in found_col_indices:
+
+            set_inline_string(
+                1,
+                col_idx,
+                "Found in"
+            )
+
+        # ==========================================
+        # 9. REMOVE OLD FOUND IN HYPERLINKS
+        # ==========================================
+        hyperlinks = sheet_root.find(
+            f"{{{main_ns}}}hyperlinks"
         )
-        if not header_exists:
-            set_inline_string(1, "Found in")
 
-        # Update only cells in the Found in column.
-        for row_number, value in found_values.items():
-            set_inline_string(row_number, value)
-
-        # Remove hyperlink markup only if it points to a Found in cell.
-        hyperlinks = sheet_root.find(f"{{{main_ns}}}hyperlinks")
         if hyperlinks is not None:
-            for hyperlink in list(hyperlinks):
-                ref = hyperlink.attrib.get("ref", "")
-                match = re.fullmatch(r"([A-Z]+)(\d+)", ref)
-                if match and cell_ref_col(ref) == found_col_idx and int(match.group(2)) >= 2:
-                    hyperlinks.remove(hyperlink)
-            if len(hyperlinks) == 0:
-                sheet_root.remove(hyperlinks)
 
+            for hyperlink in list(hyperlinks):
+
+                ref = hyperlink.attrib.get("ref", "")
+
+                match = re.fullmatch(
+                    r"([A-Z]+)(\d+)",
+                    ref
+                )
+
+                if match:
+
+                    col_idx = cell_ref_col(ref)
+
+                    if col_idx in found_col_indices:
+                        hyperlinks.remove(hyperlink)
+
+        # ==========================================
+        # 10. WRITE RESULTS AND CREATE HYPERLINKS
+        # ==========================================
+        new_hyperlinks = []
+
+        def quote_sheet_name(sheet_name):
+
+            return "'" + sheet_name.replace("'", "''") + "'"
+
+        for row_number, locations in found_values.items():
+
+            # Clear old results and write new results.
+            for position, col_idx in enumerate(found_col_indices):
+
+                if position < len(locations):
+
+                    sheet_name, match_row, match_col = locations[position]
+
+                    set_inline_string(
+                        row_number,
+                        col_idx,
+                        sheet_name
+                    )
+
+                    # Exact cell location in the matching worksheet.
+                    match_cell = (
+                        f"{get_column_letter(match_col)}{match_row}"
+                    )
+
+                    location = (
+                        f"{quote_sheet_name(sheet_name)}!{match_cell}"
+                    )
+
+                    hyperlink = ET.Element(
+                        f"{{{main_ns}}}hyperlink",
+                        {
+                            "ref": f"{get_column_letter(col_idx)}{row_number}",
+                            "location": location,
+                            "display": sheet_name
+                        }
+                    )
+
+                    new_hyperlinks.append(hyperlink)
+
+                else:
+
+                    # Clear stale results from previous runs.
+                    set_inline_string(
+                        row_number,
+                        col_idx,
+                        ""
+                    )
+
+        # ==========================================
+        # 11. ADD INTERNAL EXCEL HYPERLINKS
+        # ==========================================
+        if new_hyperlinks:
+
+            if hyperlinks is None:
+
+                hyperlinks = ET.Element(
+                    f"{{{main_ns}}}hyperlinks"
+                )
+
+                # Insert hyperlinks in the correct worksheet XML position.
+                later_elements = {
+                    "printOptions",
+                    "pageMargins",
+                    "pageSetup",
+                    "headerFooter",
+                    "rowBreaks",
+                    "colBreaks",
+                    "customProperties",
+                    "cellWatches",
+                    "ignoredErrors",
+                    "smartTags",
+                    "drawing",
+                    "legacyDrawing",
+                    "legacyDrawingHF",
+                    "picture",
+                    "oleObjects",
+                    "controls",
+                    "webPublishItems",
+                    "extLst"
+                }
+
+                insert_at = next(
+                    (
+                        i for i, child in enumerate(list(sheet_root))
+                        if child.tag.split("}")[-1] in later_elements
+                    ),
+                    len(sheet_root)
+                )
+
+                sheet_root.insert(insert_at, hyperlinks)
+
+            for hyperlink in new_hyperlinks:
+                hyperlinks.append(hyperlink)
+
+        # Remove an empty hyperlink container.
+        if hyperlinks is not None and len(hyperlinks) == 0:
+            sheet_root.remove(hyperlinks)
+
+        # ==========================================
+        # 12. SAVE UPDATED WORKSHEET XML
+        # ==========================================
         updated_sheet_xml = ET.tostring(
-            sheet_root, encoding="utf-8", xml_declaration=True
+            sheet_root,
+            encoding="utf-8",
+            xml_declaration=True
         )
 
-        # Copy every other file in the XLSX package byte-for-byte.
+        # Preserve every other XLSX package file.
         output = io.BytesIO()
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as destination_zip:
+
+        with zipfile.ZipFile(
+            output,
+            "w",
+            zipfile.ZIP_DEFLATED
+        ) as destination_zip:
+
             for item in source_zip.infolist():
+
                 data = source_zip.read(item.filename)
+
                 if item.filename == sheet_xml_path:
                     data = updated_sheet_xml
+
                 destination_zip.writestr(item, data)
 
     output.seek(0)
+
     final_name = output_name.strip()
+
     if not final_name.lower().endswith(".xlsx"):
         final_name += ".xlsx"
 
-    return output.getvalue(), duplicate_rows, len(duplicate_values), final_name, found_col_idx
+    return (
+        output.getvalue(),
+        duplicate_rows,
+        len(duplicate_values),
+        final_name,
+        found_col_indices
+    )
 
 
 # ==========================================
@@ -419,10 +733,12 @@ st.markdown(f"""
     <div class="header-left">
         <div>{logo_html}</div>
         <div class="header-divider">
-            <h1 class="header-title">Spreadsheet Lookup Assistant</h1>
+            <h1 class="header-title">Excel Duplicate Checker</h1>
             <div class="header-subtitle">Find duplicate bill descriptions across worksheets in one workbook</div>
         </div>
-
+    </div>
+    <div class="header-badge">✓ &nbsp; Fast &bull; Simple &bull; Reliable</div>
+</div>
 """, unsafe_allow_html=True)
 
 
@@ -571,8 +887,15 @@ with st.container(border=True):
         run_check = st.button("▶  Check for Duplicate Invoices", use_container_width=True)
 
     if run_check:
-        for result_key in ["duplicate_file", "duplicate_row_count", "duplicate_invoice_count", "duplicate_output_name", "duplicate_target_sheet"]:
-            st.session_state.pop(result_key, None)
+        for result_key in [
+        "duplicate_file",
+        "duplicate_row_count",
+        "duplicate_invoice_count",
+        "duplicate_output_name",
+        "duplicate_target_sheet",
+        "duplicate_found_cols"
+]:
+         st.session_state.pop(result_key, None)
 
         if not workbook_bytes or not workbook_sheet_names:
             st.error("Please upload one Excel workbook.")
@@ -594,10 +917,10 @@ with st.container(border=True):
                     output_name
                 )
                 (st.session_state["duplicate_file"],
-                 st.session_state["duplicate_row_count"],
-                 st.session_state["duplicate_invoice_count"],
-                 st.session_state["duplicate_output_name"],
-                 st.session_state["duplicate_found_col"]) = result
+                st.session_state["duplicate_row_count"],
+                st.session_state["duplicate_invoice_count"],
+                st.session_state["duplicate_output_name"],
+                st.session_state["duplicate_found_cols"]) = result
                 st.session_state["duplicate_target_sheet"] = target_sheet
                 st.success(f"Duplicate check completed! Only the Found in column on '{target_sheet}' was updated.")
             except Exception as error:
@@ -671,7 +994,7 @@ if "duplicate_file" in st.session_state:
     )
 
     preview_ws = preview_wb[st.session_state["duplicate_target_sheet"]]
-    found_col_idx = st.session_state["duplicate_found_col"]
+    found_col_indices = st.session_state["duplicate_found_cols"]
 
     preview_headers = []
 
@@ -690,10 +1013,15 @@ if "duplicate_file" in st.session_state:
     duplicate_preview_count = 0
 
     for row_idx in range(2, preview_ws.max_row + 1):
-        found_value = preview_ws.cell(row=row_idx, column=found_col_idx).value
 
-        if found_value is None or not str(found_value).strip():
-            continue
+    # Check all Found in columns.
+        has_duplicate = any(
+        preview_ws.cell(row=row_idx, column=col_idx).value
+        for col_idx in found_col_indices
+    )
+
+        if not has_duplicate:
+         continue
 
         duplicate_preview_count += 1
 
