@@ -54,7 +54,7 @@ header[data-testid="stHeader"] { background: transparent; }
     background: #02acd1;
     color: white;
     padding: 12px 20px;
-    border-radius: 30px;    
+    border-radius: 30px;
     font-size: 14px;
     font-weight: 600;
     white-space: nowrap;
@@ -1259,4 +1259,4 @@ if "duplicate_file" in st.session_state:
 #     <div class="footer-item">🛡️ &nbsp; Data Safe &amp; Secure</div>
 #     <div class="footer-item">📈 &nbsp; Export Your Results</div>
 # </div>
-# """, unsafe_allow_html=True)
+# """, unsafe_allow_html=True)  
