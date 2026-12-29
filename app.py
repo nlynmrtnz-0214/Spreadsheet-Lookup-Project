@@ -50,18 +50,18 @@ header[data-testid="stHeader"] { background: transparent; }
 .header-title { font-size: 34px; font-weight: 750; color: white; margin: 0; padding: 0; line-height: 1.15; }
 .header-subtitle { color: black; font-size: 17px; margin-top: 4px; }
 
-.header-badge {
-    background: #02acd1;
-    color: white;
-    padding: 12px 20px;
-    border-radius: 30px;
-    font-size: 14px;
-    font-weight: 600;
-    white-space: nowrap;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
+#.header-badge {
+#    background: #02acd1;
+#    color: white;
+#    padding: 12px 20px;
+#    border-radius: 30px;
+#    font-size: 14px;
+#    font-weight: 600;
+#    white-space: nowrap;
+#    display: flex;
+#    align-items: center;
+#    gap: 8px;
+#}
 
 div[data-testid="stVerticalBlockBorderWrapper"] {
     background: white;
